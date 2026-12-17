@@ -12,6 +12,7 @@
 
 using namespace std::chrono_literals;
 
+#define RK_MIN_FRAME_INTERVAL   33ms    /* firmware shows at most ~30 live frames/s; faster frames get garbled */
 #define RK_KEEPALIVE_PERIOD     250ms   /* keyboard holds a live frame for over 1 s (measured), so 4 frames/s is plenty */
 
 /*---------------------------------------------------------*\
@@ -102,6 +103,13 @@ RGBController_RoyalKludgeKeyboard::RGBController_RoyalKludgeKeyboard(RoyalKludge
     serial                      = controller->GetSerial();
     location                    = controller->GetLocation();
 
+    /*-----------------------------------------------------*\
+    | A frame takes ~6 ms over USB. Clear the update flag   |
+    | before sending, so a frame requested during a send is |
+    | sent next instead of dropped (effects stutter else).  |
+    \*-----------------------------------------------------*/
+    flags                      |= CONTROLLER_FLAG_RESET_BEFORE_UPDATE;
+
     mode Direct;
     Direct.name                 = "Direct";
     Direct.value                = 0;
@@ -116,6 +124,7 @@ RGBController_RoyalKludgeKeyboard::RGBController_RoyalKludgeKeyboard(RoyalKludge
 
     last_update_time            = std::chrono::steady_clock::now();
     frame_set                   = false;
+    frame_pending               = false;
     keepalive_thread_run        = true;
     keepalive_thread            = std::thread(&RGBController_RoyalKludgeKeyboard::KeepaliveThreadFunction, this);
 }
@@ -215,12 +224,26 @@ void RGBController_RoyalKludgeKeyboard::SendFrame()
 
     if(all_black)
     {
-        frame_set = false;
+        frame_set     = false;
+        frame_pending = false;
+        return;
+    }
+
+    /*-----------------------------------------------------*\
+    | The keyboard only displays ~30 live frames per second;|
+    | sent faster, it shows them erratically. A frame due   |
+    | too early is left pending and the keep-alive thread   |
+    | sends the newest colours once the interval has passed.|
+    \*-----------------------------------------------------*/
+    if((std::chrono::steady_clock::now() - last_update_time) < RK_MIN_FRAME_INTERVAL)
+    {
+        frame_pending = true;
         return;
     }
 
     controller->SendLiveFrame(frame);
     last_update_time = std::chrono::steady_clock::now();
+    frame_pending    = false;
     frame_set        = true;
 }
 
@@ -270,11 +293,14 @@ void RGBController_RoyalKludgeKeyboard::KeepaliveThreadFunction()
     \*-----------------------------------------------------*/
     while(keepalive_thread_run.load())
     {
-        if(frame_set.load() && (std::chrono::steady_clock::now() - last_update_time) >= RK_KEEPALIVE_PERIOD)
+        std::chrono::steady_clock::duration since_last = std::chrono::steady_clock::now() - last_update_time;
+
+        if((frame_pending.load() && since_last >= RK_MIN_FRAME_INTERVAL)
+        || (frame_set.load()     && since_last >= RK_KEEPALIVE_PERIOD))
         {
             UpdateLEDs();
         }
 
-        std::this_thread::sleep_for(50ms);
+        std::this_thread::sleep_for(2ms);
     }
 }

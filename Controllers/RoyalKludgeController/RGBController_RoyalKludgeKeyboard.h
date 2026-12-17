@@ -36,10 +36,12 @@ private:
     /*-----------------------------------------------------*\
     | The keyboard drops back to its saved effect shortly   |
     | after live frames stop, so the last frame is          |
-    | resent periodically while nothing else is sent.       |
+    | resent periodically while nothing else is sent. The   |
+    | same thread sends frames held back by the 30 fps cap. |
     \*-----------------------------------------------------*/
     std::atomic<bool>                                   keepalive_thread_run;
-    std::atomic<bool>                                   frame_set;  /* true once OpenRGB set colours */
+    std::atomic<bool>                                   frame_set;      /* true once OpenRGB set colours        */
+    std::atomic<bool>                                   frame_pending;  /* update held back by the frame limit  */
     std::thread                                         keepalive_thread;
     std::chrono::time_point<std::chrono::steady_clock>  last_update_time;
 
